@@ -1,0 +1,193 @@
+plugins {
+    id 'java'
+    id 'idea'
+    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+}
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = mod_id
+}
+
+// Tree shape: <repo>/shared and <repo>/<line>/. A line is a Minecraft version on a loader, and its
+// name is this project's folder name (forge-1.20.1).
+def sharedDir = file("${projectDir}/../shared")
+def lineName = projectDir.name
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+// ------------------------------------------------------------
+// Satchel, from its published release
+// ------------------------------------------------------------
+// The release zip for this line holds the Satchel jar. It is fetched into depmods/ (ignored by git)
+// here, at configuration time, so the jar is in place before the dependency below is resolved.
+def depDir = file("${projectDir}/depmods")
+def releaseZip = new File(depDir, "satchel-release-${satchel_release}-${lineName}.zip")
+def satchelJar = new File(depDir, "Satchel-${satchel_version}-${lineName}.jar")
+
+if (!releaseZip.exists()) {
+    def url = "https://github.com/amkeyte/FrontierMode/releases/download/${satchel_release}/frontiermode-${satchel_release}-${lineName}.zip"
+    logger.lifecycle("Downloading ${url}")
+    depDir.mkdirs()
+    def part = new File(depDir, "${releaseZip.name}.part")
+    new URL(url).withInputStream { input -> part.withOutputStream { output -> output << input } }
+    if (!part.renameTo(releaseZip)) {
+        throw new GradleException("Could not rename ${part} to ${releaseZip}")
+    }
+}
+
+def releaseSha256 = java.security.MessageDigest.getInstance('SHA-256').digest(releaseZip.bytes).encodeHex().toString()
+if (releaseSha256 != satchel_release_sha256) {
+    throw new GradleException("${releaseZip.name} does not match satchel_release_sha256 (got ${releaseSha256}). Delete ${depDir} and build again.")
+}
+
+if (!satchelJar.exists()) {
+    copy {
+        from zipTree(releaseZip)
+        include satchelJar.name
+        into depDir
+    }
+    if (!satchelJar.exists()) {
+        throw new GradleException("${satchelJar.name} is not in ${releaseZip.name}: check satchel_version.")
+    }
+}
+
+// ------------------------------------------------------------
+// ForgeGradle / Minecraft
+// ------------------------------------------------------------
+minecraft {
+    mappings channel: mapping_channel, version: mapping_version
+    copyIdeResources = true
+
+    runs {
+        configureEach {
+            workingDirectory project.file('run')
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'debug'
+
+            // Satchel's jar carries a mixin refmap for a real install's names. These translate it to the
+            // readable names a dev run uses; without them Satchel's mixins find no target.
+            property 'mixin.env.remapRefMap', 'true'
+            property 'mixin.env.refMapRemappingFile', "${projectDir}/build/createSrgToMcp/output.srg"
+
+            mods {
+                "${mod_id}" {
+                    source sourceSets.main
+                }
+            }
+        }
+
+        client {
+        }
+
+        server {
+            // Its own folder, so a client running at the same time does not share saves or logs.
+            workingDirectory project.file('run-server')
+            args '--nogui'
+        }
+    }
+}
+
+// ------------------------------------------------------------
+// Sources
+// ------------------------------------------------------------
+sourceSets.main.java { srcDir "${sharedDir}/src/main/java" }
+sourceSets.main.resources { srcDir "${sharedDir}/src/main/resources" }
+
+// Gradle silently skips a source folder that does not exist, so a wrong path would build a jar with no shared code.
+tasks.named('compileJava') {
+    doFirst {
+        if (!sharedDir.isDirectory()) {
+            throw new GradleException("Missing shared source folder ${sharedDir}: expected it beside the line folder.")
+        }
+    }
+}
+
+// ------------------------------------------------------------
+// Dependencies
+// ------------------------------------------------------------
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.minecraftforge.net' }
+    flatDir { dir depDir }
+}
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+
+    // The released jar uses a real install's names; fg.deobf translates them for development.
+    implementation fg.deobf("local:Satchel:${satchel_version}:${lineName}")
+}
+
+// ------------------------------------------------------------
+// Resources
+// ------------------------------------------------------------
+def satchelFloor = satchel_min_version.tokenize('-')[0].tokenize('.')
+if (satchelFloor[0] != '0') {
+    throw new GradleException("satchel_min_version ${satchel_min_version} is past 0.x: update the interop-line rule in build.gradle.")
+}
+def satchelMaxVersion = "0.${satchelFloor[1].toInteger() + 1}.0-alpha"
+
+tasks.named('processResources', ProcessResources).configure {
+    def replaceProperties = [
+            minecraft_version_range: minecraft_version_range,
+            forge_version_range    : forge_version_range,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_version            : project.version,
+            mod_authors            : mod_authors,
+            mod_description        : mod_description,
+            mod_license            : mod_license,
+            satchel_min_version    : satchel_min_version,
+            satchel_max_version    : satchelMaxVersion
+    ]
+    inputs.properties replaceProperties
+
+    filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+        expand replaceProperties
+    }
+}
+
+// ------------------------------------------------------------
+// Jar
+// ------------------------------------------------------------
+tasks.named('jar', Jar).configure {
+    manifest {
+        attributes(
+                'Specification-Title'   : mod_id,
+                'Specification-Vendor'  : mod_authors,
+                'Specification-Version' : '1',
+                'Implementation-Title'  : mod_name,
+                'Implementation-Version': project.version,
+                'Implementation-Vendor' : mod_authors
+        )
+    }
+
+    // The license ships inside the jar. Gradle silently skips a missing `from` source, so fail instead.
+    def licenseFile = file("${projectDir}/../LICENSE")
+    from(licenseFile) { rename('^LICENSE$', "LICENSE_${mod_id}") }
+    doFirst {
+        if (!licenseFile.exists()) {
+            throw new GradleException("Missing file for the jar's license: ${licenseFile}")
+        }
+    }
+
+    // A real Forge install uses different names for Minecraft's members than the source does.
+    finalizedBy 'reobfJar'
+}
+
+reobf {
+    jar {}
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// Lets console commands typed into an IDE run window reach the dev server.
+tasks.matching { it.name == 'runServer' }.configureEach {
+    standardInput = System.in
+}

@@ -25,7 +25,9 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 // here, at configuration time, so the jar is in place before the dependency below is resolved.
 def depDir = file("${projectDir}/depmods")
 def releaseZip = new File(depDir, "satchel-release-${satchel_release}-${lineName}.zip")
-def satchelJar = new File(depDir, "Satchel-${satchel_version}-${lineName}.jar")
+def releaseJarName = "Satchel-${satchel_version}-${lineName}.jar"
+// Saved without the line suffix: fg.deobf cannot read a classifier with dots in it, such as forge-1.20.1.
+def satchelJar = new File(depDir, "Satchel-${satchel_version}.jar")
 
 if (!releaseZip.exists()) {
     def url = "https://github.com/amkeyte/FrontierMode/releases/download/${satchel_release}/frontiermode-${satchel_release}-${lineName}.zip"
@@ -46,11 +48,12 @@ if (releaseSha256 != satchel_release_sha256) {
 if (!satchelJar.exists()) {
     copy {
         from zipTree(releaseZip)
-        include satchelJar.name
+        include releaseJarName
         into depDir
+        rename { satchelJar.name }
     }
     if (!satchelJar.exists()) {
-        throw new GradleException("${satchelJar.name} is not in ${releaseZip.name}: check satchel_version.")
+        throw new GradleException("${releaseJarName} is not in ${releaseZip.name}: check satchel_version.")
     }
 }
 
@@ -118,7 +121,7 @@ dependencies {
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
 
     // The released jar uses a real install's names; fg.deobf translates them for development.
-    implementation fg.deobf("local:Satchel:${satchel_version}:${lineName}")
+    implementation fg.deobf("local:Satchel:${satchel_version}")
 }
 
 // ------------------------------------------------------------
